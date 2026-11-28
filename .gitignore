@@ -1,3 +1,4 @@
 ml/*.joblib
 .venv/
 __pycache__/
+aikosh_submission/
