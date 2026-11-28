@@ -1,0 +1,60 @@
+name: AIOps CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check Python syntax across modules
+        run: python -m compileall -q app collector ml healer
+
+      - name: Validate Docker Compose configuration
+        run: docker compose -f infra/docker-compose.yml config -q
+
+      - name: Install ML & collector dependencies
+        run: pip install --no-cache-dir -r collector/requirements.txt -r ml/requirements.txt
+
+      - name: Run ML feature & model smoke test
+        run: |
+          python - << 'PY'
+          import numpy as np
+          import pandas as pd
+          from sklearn.ensemble import IsolationForest, RandomForestClassifier
+
+          df = pd.DataFrame({
+              "epoch_sec": np.arange(30, dtype=float) * 5.0,
+              "mem_working_set_mb": np.concatenate([np.full(20, 16.5), np.linspace(20.0, 45.0, 10)]),
+              "cpu_cores_rate": np.concatenate([np.full(20, 0.02), np.full(10, 0.12)]),
+              "cpu_throttled_rate": np.zeros(30),
+              "net_rx_kbps": np.full(30, 0.1),
+              "net_tx_kbps": np.full(30, 0.1),
+              "health_latency_ms": np.full(30, 15.0),
+              "is_anomaly": np.concatenate([np.zeros(20, dtype=int), np.ones(10, dtype=int)]),
+          })
+          df["mem_delta_mb"] = df["mem_working_set_mb"].diff().fillna(0.0)
+          df["mem_roll_mean_mb"] = df["mem_working_set_mb"].rolling(3, min_periods=1).mean()
+          df["cpu_roll_mean"] = df["cpu_cores_rate"].rolling(3, min_periods=1).mean()
+
+          cols = [
+              "mem_working_set_mb", "cpu_cores_rate", "cpu_throttled_rate",
+              "net_rx_kbps", "net_tx_kbps", "health_latency_ms",
+              "mem_delta_mb", "mem_roll_mean_mb", "cpu_roll_mean",
+          ]
+          clf = RandomForestClassifier(n_estimators=20, random_state=42).fit(df[cols], df["is_anomaly"])
+          preds = clf.predict(df[cols])
+          assert len(preds) == len(df)
+          print("Smoke test passed:", int(preds.sum()), "anomalies predicted.")
+          PY
